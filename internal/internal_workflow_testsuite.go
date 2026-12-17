@@ -4136,7 +4136,7 @@ func (r *testNexusHandler) StartOperation(
 	input *nexus.LazyValue,
 	options nexus.StartOperationOptions,
 ) (nexus.HandlerStartOperationResult[any], error) {
-	s := r.env.registry.getNexusService(service)
+	s := r.env.registry.resolveNexusService(service)
 	if s == nil {
 		panic(fmt.Sprintf(
 			"nexus service %q is not registered with the TestWorkflowEnvironment",

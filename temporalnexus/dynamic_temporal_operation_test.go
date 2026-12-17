@@ -231,3 +231,67 @@ func TestNexusDynamicWorkflowTestEnvironmentError(t *testing.T) {
 		})
 	}
 }
+
+// TestNexusDynamicServiceWorkflowTestEnvironment checks routing between a named service and a dynamic service in the
+// test environment, and that a mock for a service name takes precedence over the dynamic service.
+func TestNexusDynamicServiceWorkflowTestEnvironment(t *testing.T) {
+	for _, tc := range []struct{ service, operation, want string }{
+		{"tools", "named", "static"},
+		{"orders", "describe", "orders:input"},
+		{"orders", "create", "orders/create:input"},
+		{"mocked", "create", "mocked"},
+	} {
+		t.Run(tc.service+"/"+tc.operation, func(t *testing.T) {
+			tools := nexus.NewService("tools")
+			tools.MustRegister(nexus.NewSyncOperation("named", func(context.Context, string, nexus.StartOperationOptions) (string, error) {
+				return "static", nil
+			}))
+			dynamic := nexus.NewDynamicService()
+			dynamic.MustRegister(nexus.NewSyncOperation("describe", func(ctx context.Context, value string, _ nexus.StartOperationOptions) (string, error) {
+				return nexus.ExtractHandlerInfo(ctx).Service + ":" + value, nil
+			}))
+			require.NoError(t, dynamic.RegisterDynamic(temporalnexus.MustNewDynamicTemporalOperation(
+				temporalnexus.DynamicTemporalOperationOptions{
+					Start: func(ctx context.Context, _ temporalnexus.NexusClient, input converter.RawValue, _ temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
+						var value string
+						if err := converter.GetDefaultDataConverter().FromPayload(input.Payload(), &value); err != nil {
+							return temporalnexus.TemporalOperationResult[any]{}, err
+						}
+						info := nexus.ExtractHandlerInfo(ctx)
+						return temporalnexus.NewSyncResult[any](info.Service + "/" + info.Operation + ":" + value), nil
+					},
+				},
+			)))
+			caller := func(ctx workflow.Context) (string, error) {
+				var value string
+				err := workflow.NewNexusClient("endpoint", tc.service).ExecuteOperation(ctx, tc.operation, "input", workflow.NexusOperationOptions{}).Get(ctx, &value)
+				return value, err
+			}
+			suite := testsuite.WorkflowTestSuite{}
+			env := suite.NewTestWorkflowEnvironment()
+			env.RegisterNexusService(tools)
+			env.RegisterNexusService(dynamic)
+			env.OnNexusOperation("mocked", nexus.NewOperationReference[string, string]("create"), "input", mock.Anything).
+				Return(&nexus.HandlerStartOperationResultSync[string]{Value: "mocked"}, nil)
+			env.ExecuteWorkflow(caller)
+			require.NoError(t, env.GetWorkflowError())
+			var result string
+			require.NoError(t, env.GetWorkflowResult(&result))
+			require.Equal(t, tc.want, result)
+		})
+	}
+}
+
+// TestNexusDynamicServiceRegistration checks that only one dynamic service can be registered, and that a service with
+// no name is still rejected.
+func TestNexusDynamicServiceRegistration(t *testing.T) {
+	suite := testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+	require.PanicsWithError(t, "tried to register a service with no name", func() {
+		env.RegisterNexusService(nexus.NewService(""))
+	})
+	env.RegisterNexusService(nexus.NewDynamicService())
+	require.PanicsWithValue(t, "a dynamic Nexus service is already registered", func() {
+		env.RegisterNexusService(nexus.NewDynamicService())
+	})
+}

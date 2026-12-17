@@ -140,37 +140,47 @@ func TestNexusInterceptorInput(t *testing.T) {
 			modify: observeLazy,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			zlib := converter.NewZlibCodec(converter.ZlibCodecOptions{AlwaysEncode: true})
-			payload, err := converter.NewCodecDataConverter(dc, zlib).ToPayload("original")
-			require.NoError(t, err)
-			codec := &nexusDecodeOnlyCodec{PayloadCodec: zlib}
-
-			service := nexus.NewService("tools")
-			tc.register(t, service)
-			var want string
-			interceptor := &nexusInputInterceptor{modify: func(input *NexusStartOperationInput) {
-				want = tc.modify(t, input)
-			}}
-			registry := nexus.NewServiceRegistry()
-			registry.MustRegister(service)
-			registry.Use(nexusMiddleware([]WorkerInterceptor{interceptor}, []*nexus.Service{service}))
-			handler, err := registry.NewHandler()
-			require.NoError(t, err)
-
-			ctx := nexus.WithHandlerContext(t.Context(), nexus.HandlerInfo{Service: "tools", Operation: "echo"})
-			result, err := handler.StartOperation(ctx, "tools", "echo", nexus.NewLazyValue(
-				&payloadSerializer{converter: converter.NewCodecDataConverter(dc, codec), payload: payload},
-				&nexus.Reader{ReadCloser: emptyReaderNopCloser},
-			), nexus.StartOperationOptions{})
-			require.NotEmpty(t, want, "interceptor did not run")
-			require.Equal(t, 1, codec.decodes)
-			if tc.wantErr != "" {
-				require.EqualError(t, err, tc.wantErr)
-				return
+		// The dynamic service case checks that the Temporal dynamic operation is found through the dynamic service.
+		for _, dynamicService := range []bool{false, true} {
+			name, serviceName := tc.name, "tools"
+			if dynamicService {
+				name, serviceName = tc.name+" in dynamic service", "orders"
 			}
-			require.NoError(t, err)
-			require.Equal(t, want, result.(*nexus.HandlerStartOperationResultSync[any]).Value)
-		})
+			t.Run(name, func(t *testing.T) {
+				zlib := converter.NewZlibCodec(converter.ZlibCodecOptions{AlwaysEncode: true})
+				payload, err := converter.NewCodecDataConverter(dc, zlib).ToPayload("original")
+				require.NoError(t, err)
+				codec := &nexusDecodeOnlyCodec{PayloadCodec: zlib}
+
+				service := nexus.NewService("tools")
+				if dynamicService {
+					service = nexus.NewDynamicService()
+				}
+				tc.register(t, service)
+				var want string
+				interceptor := &nexusInputInterceptor{modify: func(input *NexusStartOperationInput) {
+					want = tc.modify(t, input)
+				}}
+				registry := nexus.NewServiceRegistry()
+				registry.MustRegister(service)
+				registry.Use(nexusMiddleware([]WorkerInterceptor{interceptor}, []*nexus.Service{service}))
+				handler, err := registry.NewHandler()
+				require.NoError(t, err)
+
+				ctx := nexus.WithHandlerContext(t.Context(), nexus.HandlerInfo{Service: serviceName, Operation: "echo"})
+				result, err := handler.StartOperation(ctx, serviceName, "echo", nexus.NewLazyValue(
+					&payloadSerializer{converter: converter.NewCodecDataConverter(dc, codec), payload: payload},
+					&nexus.Reader{ReadCloser: emptyReaderNopCloser},
+				), nexus.StartOperationOptions{})
+				require.NotEmpty(t, want, "interceptor did not run")
+				require.Equal(t, 1, codec.decodes)
+				if tc.wantErr != "" {
+					require.EqualError(t, err, tc.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, want, result.(*nexus.HandlerStartOperationResultSync[any]).Value)
+			})
+		}
 	}
 }

@@ -369,6 +369,15 @@ func nexusMiddleware(interceptors []WorkerInterceptor, services []*nexus.Service
 	}
 }
 
+// resolveNexusService returns the service that handles requests for the given service name: the named service, or
+// else the dynamic service. The dynamic service has no name, so it is stored under the empty name.
+func resolveNexusService(services map[string]*nexus.Service, name string) *nexus.Service {
+	if s, ok := services[name]; ok {
+		return s
+	}
+	return services[""]
+}
+
 // TemporalDynamicNexusOperation wraps the handler from temporalnexus.NewDynamicTemporalOperation.
 // Inbound interceptors get converter.RawValue input for it.
 type TemporalDynamicNexusOperation struct {
@@ -428,7 +437,7 @@ func (h *nexusMiddlewareToInterceptorAdapter) temporalDynamicSelected(ctx contex
 		return false
 	}
 	info := nexus.ExtractHandlerInfo(ctx)
-	return isTemporalDynamicNexusOperation(h.services[info.Service], info.Operation)
+	return isTemporalDynamicNexusOperation(resolveNexusService(h.services, info.Service), info.Operation)
 }
 
 func (h *nexusMiddlewareToInterceptorAdapter) Cancel(ctx context.Context, token string, options nexus.CancelOperationOptions) error {

@@ -370,3 +370,142 @@ func TestNexusDynamicUpdateCustomCancel(t *testing.T) {
 		t.Fatal("custom Workflow Update cancel handler was not called")
 	}
 }
+
+// TestNexusDynamicServiceWorkflowCaller:
+//  1. Registers a named "tools" service with one operation, and a dynamic service with a named "describe"
+//     operation and a dynamic operation that runs a backing Workflow.
+//  2. Calls each operation from a caller Workflow under the requested service names.
+//  3. Checks that named services take precedence, that an unknown operation in a named service returns
+//     NOT_FOUND, and that the dynamic service sees the requested service and operation names.
+//  4. Checks that the interceptor saw decoded input for named operations and converter.RawValue for the
+//     dynamic operation.
+func TestNexusDynamicServiceWorkflowCaller(t *testing.T) {
+	skipOnCloud(t, cloudRequiresLocalServer, "creates a Nexus endpoint")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	tc := newTestContext(t, ctx)
+	echoWorkflow := func(_ workflow.Context, value string) (string, error) {
+		return value, nil
+	}
+	tools := nexus.NewService("tools")
+	tools.MustRegister(nexus.NewSyncOperation("list_tools", func(context.Context, string, nexus.StartOperationOptions) (string, error) {
+		return "manifest", nil
+	}))
+	dynamic := nexus.NewDynamicService()
+	dynamic.MustRegister(nexus.NewSyncOperation("describe", func(ctx context.Context, value string, _ nexus.StartOperationOptions) (string, error) {
+		return nexus.ExtractHandlerInfo(ctx).Service + ":" + value, nil
+	}))
+	require.NoError(t, dynamic.RegisterDynamic(temporalnexus.MustNewDynamicTemporalOperation(
+		temporalnexus.DynamicTemporalOperationOptions{
+			Start: func(ctx context.Context, nc temporalnexus.NexusClient, input converter.RawValue, _ temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
+				info := nexus.ExtractHandlerInfo(ctx)
+				if info.Service == "missing" {
+					return temporalnexus.TemporalOperationResult[any]{}, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeNotFound, "unknown service")
+				}
+				var value string
+				if err := converter.GetDefaultDataConverter().FromPayload(input.Payload(), &value); err != nil {
+					return temporalnexus.TemporalOperationResult[any]{}, err
+				}
+				arg := info.Service + "/" + info.Operation + ":" + value
+				return temporalnexus.StartUntypedWorkflow[any](ctx, nc, client.StartWorkflowOptions{ID: uuid.NewString()}, echoWorkflow, arg)
+			},
+		},
+	)))
+	callerWorkflow := func(ctx workflow.Context, service, operation, value string) (string, error) {
+		var result string
+		err := workflow.NewNexusClient(tc.endpoint, service).
+			ExecuteOperation(ctx, operation, value, workflow.NexusOperationOptions{}).
+			Get(ctx, &result)
+		return result, err
+	}
+	recorder := &dynamicRecorder{}
+	w := worker.New(tc.client, tc.taskQueue, worker.Options{Interceptors: []interceptor.WorkerInterceptor{recorder}})
+	w.RegisterNexusService(tools)
+	w.RegisterNexusService(dynamic)
+	w.RegisterWorkflow(echoWorkflow)
+	w.RegisterWorkflow(callerWorkflow)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+
+	for _, testCase := range []struct {
+		service, operation string
+		want               string
+		// inputType is the input type the interceptor sees, or "" if the request does not reach it.
+		inputType    string
+		wantNotFound bool
+	}{
+		{service: "tools", operation: "list_tools", want: "manifest", inputType: "string"},
+		{service: "tools", operation: "create", wantNotFound: true},
+		{service: "orders", operation: "describe", want: "orders:hello", inputType: "string"},
+		{service: "orders", operation: "create", want: "orders/create:hello", inputType: "converter.RawValue"},
+		{service: "missing", operation: "create", inputType: "converter.RawValue", wantNotFound: true},
+	} {
+		t.Run(testCase.service+"/"+testCase.operation, func(t *testing.T) {
+			recorder.mu.Lock()
+			recorder.starts = nil
+			recorder.mu.Unlock()
+			run, err := tc.client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{TaskQueue: tc.taskQueue}, callerWorkflow, testCase.service, testCase.operation, "hello")
+			require.NoError(t, err)
+			var got string
+			err = run.Get(ctx, &got)
+			if testCase.wantNotFound {
+				var handlerErr *nexus.HandlerError
+				require.ErrorAs(t, err, &handlerErr)
+				require.Equal(t, nexus.HandlerErrorTypeNotFound, handlerErr.Type)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, testCase.want, got)
+			}
+			recorder.mu.Lock()
+			defer recorder.mu.Unlock()
+			if testCase.inputType == "" {
+				require.Empty(t, recorder.starts)
+			} else {
+				require.Contains(t, recorder.starts, testCase.operation+":"+testCase.inputType)
+			}
+		})
+	}
+}
+
+// TestNexusDynamicServiceCancel starts a Worker with only a dynamic service, starts a Workflow-backed
+// operation under an unregistered service name, cancels it, and checks that the backing Workflow is canceled.
+func TestNexusDynamicServiceCancel(t *testing.T) {
+	skipOnCloud(t, cloudRequiresLocalServer, "creates a Nexus endpoint")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	tc := newTestContext(t, ctx)
+	backingWorkflow := func(ctx workflow.Context, _ string) (string, error) {
+		return "", workflow.Await(ctx, func() bool { return false })
+	}
+	dynamic := nexus.NewDynamicService()
+	require.NoError(t, dynamic.RegisterDynamic(temporalnexus.MustNewDynamicTemporalOperation(
+		temporalnexus.DynamicTemporalOperationOptions{
+			Start: func(ctx context.Context, nc temporalnexus.NexusClient, input converter.RawValue, _ temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
+				var id string
+				if err := converter.GetDefaultDataConverter().FromPayload(input.Payload(), &id); err != nil {
+					return temporalnexus.TemporalOperationResult[any]{}, err
+				}
+				return temporalnexus.StartUntypedWorkflow[any](ctx, nc, client.StartWorkflowOptions{ID: id}, backingWorkflow, id)
+			},
+		},
+	)))
+	recorder := &dynamicRecorder{}
+	w := worker.New(tc.client, tc.taskQueue, worker.Options{Interceptors: []interceptor.WorkerInterceptor{recorder}})
+	w.RegisterNexusService(dynamic)
+	w.RegisterWorkflow(backingWorkflow)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+
+	nc := tc.newNexusClient(t, "orders")
+	id := uuid.NewString()
+	result, err := nexusclient.StartOperation(ctx, nc, nexus.NewOperationReference[string, string]("wait"), id, nexus.StartOperationOptions{CallbackURL: "http://localhost/test"})
+	require.NoError(t, err)
+	require.NotNil(t, result.Pending)
+	require.NoError(t, result.Pending.Cancel(ctx, nexus.CancelOperationOptions{}))
+	require.ErrorContains(t, tc.client.GetWorkflow(ctx, id, "").Get(ctx, nil), "canceled")
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	require.Equal(t, []string{"wait:converter.RawValue"}, recorder.starts)
+	require.Equal(t, []string{"wait"}, recorder.cancels)
+}

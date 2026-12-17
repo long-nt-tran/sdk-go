@@ -986,13 +986,20 @@ func (r *registry) RegisterDynamicActivity(af any, options DynamicRegisterActivi
 
 func (r *registry) RegisterNexusService(service *nexus.Service) {
 	if service.Name == "" {
-		panic(fmt.Errorf("tried to register a service with no name"))
+		// Only a service from nexus.NewDynamicService has no name. The Nexus registry rejects any other service with
+		// no name.
+		if err := nexus.NewServiceRegistry().Register(service); err != nil {
+			panic(err)
+		}
 	}
 
 	r.Lock()
 	defer r.Unlock()
 
 	if _, ok := r.nexusServices[service.Name]; ok {
+		if service.Name == "" {
+			panic("a dynamic Nexus service is already registered")
+		}
 		panic(fmt.Sprintf("service name \"%v\" is already registered", service.Name))
 	}
 	r.nexusServices[service.Name] = service
@@ -1140,6 +1147,13 @@ func (r *registry) getNexusService(service string) *nexus.Service {
 	r.Lock()
 	defer r.Unlock()
 	return r.nexusServices[service]
+}
+
+// resolveNexusService returns the service that handles requests for the given service name.
+func (r *registry) resolveNexusService(service string) *nexus.Service {
+	r.Lock()
+	defer r.Unlock()
+	return resolveNexusService(r.nexusServices, service)
 }
 
 func (r *registry) getRegisteredNexusServices() []*nexus.Service {
