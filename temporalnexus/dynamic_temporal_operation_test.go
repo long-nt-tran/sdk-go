@@ -290,8 +290,12 @@ func TestNexusDynamicServiceRegistration(t *testing.T) {
 	require.PanicsWithError(t, "tried to register a service with no name", func() {
 		env.RegisterNexusService(nexus.NewService(""))
 	})
-	env.RegisterNexusService(nexus.NewDynamicService())
+	dynamic := nexus.NewDynamicService()
+	env.RegisterNexusService(dynamic)
 	require.PanicsWithValue(t, "a dynamic Nexus service is already registered", func() {
 		env.RegisterNexusService(nexus.NewDynamicService())
+	})
+	require.PanicsWithValue(t, "cannot mock a dynamic Nexus service, mock the requested service name instead", func() {
+		env.OnNexusOperation(dynamic, nexus.NewOperationReference[string, string]("create"), "input", mock.Anything)
 	})
 }

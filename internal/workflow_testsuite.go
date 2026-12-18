@@ -719,6 +719,10 @@ func (e *TestWorkflowEnvironment) OnNexusOperation(
 	switch stp := service.(type) {
 	case *nexus.Service:
 		s = stp
+		if s.Name == "" {
+			// Mocks are matched by the requested service name. A dynamic service has no name.
+			panic("cannot mock a dynamic Nexus service, mock the requested service name instead")
+		}
 		if e.impl.registry.getNexusService(s.Name) == nil {
 			e.impl.registry.RegisterNexusService(s)
 		}
