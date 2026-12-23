@@ -64,6 +64,7 @@ func (p *envPluginForTest) StartWorker(
 		options.WorkerRegistry.RegisterDynamicWorkflow(envPluginDynamicWorkflow, DynamicRegisterWorkflowOptions{})
 		options.WorkerRegistry.RegisterDynamicActivity(envPluginDynamicActivity, DynamicRegisterActivityOptions{})
 		options.WorkerRegistry.RegisterNexusService(nexus.NewService("env-plugin-service"))
+		options.WorkerRegistry.RegisterNexusService(nexus.NewDynamicService())
 	}
 	if p.registerRunScoped {
 		// Handlers that capture state of this particular start.

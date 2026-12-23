@@ -347,8 +347,13 @@ func ContextWithNexusOperationContext(ctx context.Context, nctx *NexusOperationC
 // services are the services in the registry that uses the middleware.
 func nexusMiddleware(interceptors []WorkerInterceptor, services []*nexus.Service) nexus.MiddlewareFunc {
 	servicesByName := make(map[string]*nexus.Service, len(services))
+	var dynamicService *nexus.Service
 	for _, service := range services {
-		servicesByName[service.Name] = service
+		if service.IsDynamic() {
+			dynamicService = service
+		} else {
+			servicesByName[service.Name] = service
+		}
 	}
 	return func(ctx context.Context, next nexus.OperationHandler[any, any]) (nexus.OperationHandler[any, any], error) {
 		root := &nexusInterceptorToMiddlewareAdapter{handler: next}
@@ -365,8 +370,18 @@ func nexusMiddleware(interceptors []WorkerInterceptor, services []*nexus.Service
 			outboundInterceptor: root.outboundInterceptor,
 			root:                root,
 			services:            servicesByName,
+			dynamicService:      dynamicService,
 		}, nil
 	}
+}
+
+// resolveNexusService returns the service that handles requests for the given service name: the named service, or
+// else the dynamic service, which can be nil.
+func resolveNexusService(services map[string]*nexus.Service, dynamicService *nexus.Service, name string) *nexus.Service {
+	if s, ok := services[name]; ok {
+		return s
+	}
+	return dynamicService
 }
 
 // TemporalDynamicNexusOperation wraps the handler from temporalnexus.NewDynamicTemporalOperation.
@@ -400,6 +415,7 @@ type nexusMiddlewareToInterceptorAdapter struct {
 	outboundInterceptor NexusOperationOutboundInterceptor
 	root                *nexusInterceptorToMiddlewareAdapter
 	services            map[string]*nexus.Service
+	dynamicService      *nexus.Service
 }
 
 func (h *nexusMiddlewareToInterceptorAdapter) Start(ctx context.Context, input any, options nexus.StartOperationOptions) (nexus.HandlerStartOperationResult[any], error) {
@@ -428,7 +444,7 @@ func (h *nexusMiddlewareToInterceptorAdapter) temporalDynamicSelected(ctx contex
 		return false
 	}
 	info := nexus.ExtractHandlerInfo(ctx)
-	return isTemporalDynamicNexusOperation(h.services[info.Service], info.Operation)
+	return isTemporalDynamicNexusOperation(resolveNexusService(h.services, h.dynamicService, info.Service), info.Operation)
 }
 
 func (h *nexusMiddlewareToInterceptorAdapter) Cancel(ctx context.Context, token string, options nexus.CancelOperationOptions) error {

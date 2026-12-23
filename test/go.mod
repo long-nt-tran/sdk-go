@@ -70,3 +70,5 @@ replace (
 	go.temporal.io/sdk/contrib/opentracing => ../contrib/opentracing
 	go.temporal.io/sdk/contrib/sysinfo => ../contrib/sysinfo
 )
+
+replace github.com/nexus-rpc/sdk-go => github.com/long-nt-tran/nexus-rpc-sdk-go v0.0.0-20261223172952-f525d8aa6fba

@@ -151,6 +151,11 @@ type (
 		// RegisterNexusService registers a service with a worker. Panics if a service with the same name has
 		// already been registered on this worker or if the worker has already been started. A worker will only
 		// poll for Nexus tasks if any services are registered on it.
+		//
+		// A service from nexus.NewDynamicService handles requests for service names that are not registered.
+		// A worker accepts at most one.
+		//
+		// NOTE: Dynamic services are experimental.
 		RegisterNexusService(*nexus.Service)
 	}
 

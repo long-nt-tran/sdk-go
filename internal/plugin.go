@@ -189,6 +189,7 @@ type WorkerPluginConfigureWorkerRegistryOptions struct {
 	// Called when a dynamic activity is registered. The first parameter will be the activity.
 	OnRegisterDynamicActivity func(any, DynamicRegisterActivityOptions)
 	// Called when a Nexus service is registered. The first parameter will be the Nexus service.
+	// A dynamic Nexus service has no name. Its IsDynamic method returns true.
 	OnRegisterNexusService func(*nexus.Service)
 }
 

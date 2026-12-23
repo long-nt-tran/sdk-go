@@ -768,6 +768,7 @@ func (aw *activityWorker) initializeTaskPollers(behavior PollerBehavior) {
 type registry struct {
 	sync.Mutex
 	nexusServices                 map[string]*nexus.Service
+	dynamicNexusService           *nexus.Service
 	workflowFuncMap               map[string]any
 	workflowAliasMap              map[string]string
 	workflowVersioningBehaviorMap map[string]VersioningBehavior
@@ -985,13 +986,20 @@ func (r *registry) RegisterDynamicActivity(af any, options DynamicRegisterActivi
 }
 
 func (r *registry) RegisterNexusService(service *nexus.Service) {
-	if service.Name == "" {
+	if service.Name == "" && !service.IsDynamic() {
 		panic(fmt.Errorf("tried to register a service with no name"))
 	}
 
 	r.Lock()
 	defer r.Unlock()
 
+	if service.IsDynamic() {
+		if r.dynamicNexusService != nil {
+			panic("a dynamic Nexus service is already registered")
+		}
+		r.dynamicNexusService = service
+		return
+	}
 	if _, ok := r.nexusServices[service.Name]; ok {
 		panic(fmt.Sprintf("service name \"%v\" is already registered", service.Name))
 	}
@@ -1142,12 +1150,22 @@ func (r *registry) getNexusService(service string) *nexus.Service {
 	return r.nexusServices[service]
 }
 
+// resolveNexusService returns the service that handles requests for the given service name.
+func (r *registry) resolveNexusService(service string) *nexus.Service {
+	r.Lock()
+	defer r.Unlock()
+	return resolveNexusService(r.nexusServices, r.dynamicNexusService, service)
+}
+
 func (r *registry) getRegisteredNexusServices() []*nexus.Service {
 	r.Lock()
 	defer r.Unlock()
-	result := make([]*nexus.Service, 0, len(r.nexusServices))
+	result := make([]*nexus.Service, 0, len(r.nexusServices)+1)
 	for _, s := range r.nexusServices {
 		result = append(result, s)
+	}
+	if r.dynamicNexusService != nil {
+		result = append(result, r.dynamicNexusService)
 	}
 	return result
 }

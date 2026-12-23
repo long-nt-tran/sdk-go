@@ -201,6 +201,8 @@ type (
 		runningNexusOperations map[int64]*testNexusOperationHandle
 		nexusAsyncOpHandle     map[string]*testNexusAsyncOperationHandle
 		nexusOperationRefs     map[string]map[string]testNexusOperationReference
+		// Names of services that OnNexusOperation created to hold mocks.
+		nexusMockServices []string
 
 		runningCount int
 
@@ -661,7 +663,7 @@ func (env *testWorkflowEnvironmentImpl) snapshotRegistry() func() {
 	r := env.registry
 	r.Lock()
 	defer r.Unlock()
-	nexusServices := maps.Clone(r.nexusServices)
+	nexusServices, dynamicNexusService := maps.Clone(r.nexusServices), r.dynamicNexusService
 	workflowFuncMap := maps.Clone(r.workflowFuncMap)
 	workflowAliasMap := maps.Clone(r.workflowAliasMap)
 	workflowVersioningBehaviorMap := maps.Clone(r.workflowVersioningBehaviorMap)
@@ -671,7 +673,7 @@ func (env *testWorkflowEnvironmentImpl) snapshotRegistry() func() {
 	return func() {
 		r.Lock()
 		defer r.Unlock()
-		r.nexusServices = nexusServices
+		r.nexusServices, r.dynamicNexusService = nexusServices, dynamicNexusService
 		r.workflowFuncMap = workflowFuncMap
 		r.workflowAliasMap = workflowAliasMap
 		r.workflowVersioningBehaviorMap = workflowVersioningBehaviorMap
@@ -2757,6 +2759,14 @@ func (env *testWorkflowEnvironmentImpl) RegisterNexusService(s *nexus.Service) {
 		env.pluginRegistryOptions.OnRegisterNexusService(s)
 	}
 	env.registry.RegisterNexusService(s)
+	if s.IsDynamic() {
+		// Remove the services that only hold mocks. Their other operations must reach the dynamic service.
+		env.registry.Lock()
+		defer env.registry.Unlock()
+		for _, name := range env.nexusMockServices {
+			delete(env.registry.nexusServices, name)
+		}
+	}
 }
 
 func (env *testWorkflowEnvironmentImpl) GetCancellationReason() string {
@@ -4136,16 +4146,21 @@ func (r *testNexusHandler) StartOperation(
 	input *nexus.LazyValue,
 	options nexus.StartOperationOptions,
 ) (nexus.HandlerStartOperationResult[any], error) {
-	s := r.env.registry.getNexusService(service)
-	if s == nil {
-		panic(fmt.Sprintf(
-			"nexus service %q is not registered with the TestWorkflowEnvironment",
-			service,
-		))
-	}
-
 	opRef := r.env.nexusOperationRefs[service][operation]
 	if opRef == nil {
+		var s *nexus.Service
+		if r.opHandle.params.client.Endpoint() == systemNexusEndpoint {
+			// The server handles system requests. They do not reach a Worker's dynamic service.
+			s = r.env.registry.getNexusService(service)
+		} else {
+			s = r.env.registry.resolveNexusService(service)
+		}
+		if s == nil {
+			panic(fmt.Sprintf(
+				"nexus service %q is not registered with the TestWorkflowEnvironment",
+				service,
+			))
+		}
 		if s.Operation(operation) == nil {
 			panic(fmt.Sprintf(
 				"nexus service %q operation %q not registered and not mocked",

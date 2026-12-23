@@ -1,0 +1,1 @@
+**Experimental**: Added support for a dynamic Nexus service, created with `nexus.NewDynamicService()` and registered with `RegisterNexusService`. It handles requests for service names that have no registered service.
